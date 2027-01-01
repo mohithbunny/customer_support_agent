@@ -6,3 +6,5 @@ venv/
 .pytest_cache/
 SEAI.pdf
 mcp_web_demo/readme_todo.txt
+# Customer names, emails, password hashes and chats. shop.db is built again when it is missing.
+data/

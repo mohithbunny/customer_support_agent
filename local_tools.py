@@ -123,9 +123,9 @@ def _one_string(name: str, description: str) -> dict:
             "required": [name]}
 
 
-def local_tools(customer_id: str) -> dict:
+def local_tools(customer_id: str, db_path: Path = SHOP_DB) -> dict:
     """The tools for one signed-in customer. The model never sees or sets customer_id."""
-    return {"query_orders": lambda sql: query_orders(sql, customer_id), "search_policies": search_policies}
+    return {"query_orders": lambda sql: query_orders(sql, customer_id, db_path), "search_policies": search_policies}
 
 
 LOCAL_SCHEMAS = [

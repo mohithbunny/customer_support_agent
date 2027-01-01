@@ -73,9 +73,10 @@ class Result:
 # Tools: one list for the model, one function to run any of them
 # ---------------------------------------------------------------------------
 class Toolbox:
-    def __init__(self, mcp: Client, mcp_tools: list, customer_id: str, approve: ApproveFn) -> None:
+    def __init__(self, mcp: Client, mcp_tools: list, customer_id: str, approve: ApproveFn,
+                 shop_db: Path = SHOP_DB) -> None:
         self.mcp, self.approve = mcp, approve
-        self.local = local_tools(customer_id)
+        self.local = local_tools(customer_id, shop_db)
         self.mcp_names = {t.name for t in mcp_tools}
         if clash := self.mcp_names & self.local.keys():
             raise ValueError(f"MCP server reuses local tool names: {clash}")

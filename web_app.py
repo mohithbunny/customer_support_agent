@@ -11,8 +11,8 @@ A question is answered as a stream of JSON lines, one event per line:
     answer or error         the end of the turn
 An empty line is sent every second in between, so both sides notice when the other is gone.
 
-Customers sign in with an email and a password from setup_data.py. With JWKS_URL, JWT_AUDIENCE and
-JWT_ISSUER set, a token from your login provider is needed instead.
+Customers create an account with an email and a password. With JWKS_URL, JWT_AUDIENCE and JWT_ISSUER
+set, a token from your login provider is needed instead.
 """
 
 import argparse
@@ -22,6 +22,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -29,7 +30,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable
-from contextlib import AsyncExitStack, asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -50,12 +51,15 @@ from agent import HERE, SYSTEM, ModelFn, Toolbox, groq_model, run_agent
 from local_tools import query_orders
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
-from setup_data import DEMO_PASSWORDS, DEMO_TODAY, SHOP_DB, build
+from setup_data import DEMO_TODAY, SHOP_DB, add_customer, build
 
 log = logging.getLogger("web_app")
 MAX_QUESTION_CHARS = 2000
 MAX_QUESTIONS_PER_MINUTE = 10  # for each customer
 MAX_SIGN_INS_PER_MINUTE = 5  # for each email address
+MAX_SIGN_UPS_PER_MINUTE = 10  # for everyone together
+MIN_PASSWORD_CHARS, MAX_PASSWORD_CHARS = 8, 200
+MAX_RETURNS_SERVERS = 10  # idle ones above this number are closed
 SIGN_IN_COOKIE, SIGN_IN_SECONDS = "sign_in", 12 * 60 * 60
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 LOGIN_SETTINGS = ("JWKS_URL", "JWT_AUDIENCE", "JWT_ISSUER")
@@ -92,6 +96,9 @@ def open_chats(app: Starlette) -> sqlite3.Connection:
     db = sqlite3.connect(app.state.chats_db)
     db.execute("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, customer_id TEXT, messages TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS sign_ins (token_hash TEXT PRIMARY KEY, customer_id TEXT, expires REAL)")
+    # Not in shop.db, so the model's SQL cannot reach the password hashes.
+    db.execute("CREATE TABLE IF NOT EXISTS accounts"
+               " (customer_id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, password_hash TEXT)")
     return db
 
 
@@ -182,10 +189,59 @@ def with_cookie(request: Request, token: str) -> Response:
     return response
 
 
+def start_sign_in(app: Starlette, customer_id: str) -> str:
+    """Returns a new sign-in token."""
+    token = secrets.token_urlsafe(32)
+    with closing(open_chats(app)) as db, db:
+        db.execute("DELETE FROM sign_ins WHERE expires <= ?", (time.time(),))
+        db.execute("INSERT INTO sign_ins VALUES (?, ?, ?)",
+                   (hash_token(token), customer_id, time.time() + SIGN_IN_SECONDS))
+    return token
+
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    """scrypt is slow on purpose: someone with a copy of the file can only try a few guesses per second."""
+    salt = salt or secrets.token_bytes(16)
+    return f"{salt.hex()}:{hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=5).hex()}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    return hmac.compare_digest(hash_password(password, bytes.fromhex(stored.partition(":")[0])), stored)
+
+
+NO_ACCOUNT = hash_password(secrets.token_hex())  # matches nothing
+
+
+def find_account(app: Starlette, email: str, password: str) -> str | None:
+    """The customer id, or None if the email or the password is wrong."""
+    with closing(open_chats(app)) as db:
+        row = db.execute("SELECT customer_id, password_hash FROM accounts WHERE email = ?", (email,)).fetchone()
+    # Always check something, so an unknown email does not answer faster than a wrong password.
+    customer_id, stored = row or (None, NO_ACCOUNT)
+    return customer_id if check_password(password, stored) else None
+
+
+def add_account(app: Starlette, email: str, name: str, password: str) -> str:
+    """Returns the id of the new customer."""
+    customer_id, password_hash = f"C-{secrets.token_hex(6)}", hash_password(password)
+    with closing(sqlite3.connect(app.state.shop_db)) as shop:
+        # Nothing proves who owns an email, so nobody may sign up as a customer the shop already has.
+        taken = shop.execute("SELECT 1 FROM customers WHERE lower(email) = ?", (email,)).fetchone()
+    try:
+        if taken:
+            raise sqlite3.IntegrityError
+        with closing(open_chats(app)) as db, db:
+            db.execute("INSERT INTO accounts VALUES (?, ?, ?, ?)", (customer_id, email, name, password_hash))
+            add_customer(customer_id, name, email, app.state.shop_db)  # if this fails, the account is undone
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "There is already an account with this email") from None
+    return customer_id
+
+
 def login_from_settings() -> LoginFn | None:
-    """The login provider from the settings, or None for the demo passwords."""
+    """The login provider from the settings, or None for our own accounts."""
     settings = [os.environ.get(name) for name in LOGIN_SETTINGS]
-    if any(settings) and not all(settings):  # never fall back to the demo passwords because of a typing mistake
+    if any(settings) and not all(settings):  # never fall back to open sign-up because of a typing mistake
         raise ValueError(f"Set all of {', '.join(LOGIN_SETTINGS)}, or none of them.")
     return token_login(*settings) if all(settings) else None
 
@@ -201,6 +257,67 @@ def check_rate(app: Starlette, who: str, limit: int, what: str) -> None:
     if len(times) >= limit:
         raise HTTPException(429, f"Too many {what}. Please wait a minute.")
     times.append(now)
+
+
+# ---------------------------------------------------------------------------
+# Returns servers
+# ---------------------------------------------------------------------------
+@dataclass
+class ReturnsServer:
+    ready: asyncio.Future  # (client, tools)
+    close: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task | None = None
+    users: int = 0
+
+
+class ReturnsServers:
+    """One returns server per customer, because its customer id is fixed when it starts.
+
+    Each is a process, so it is started when first needed, and the one unused the longest is closed
+    when there are too many.
+    """
+
+    def __init__(self, shop_db: Path, returns_db: Path) -> None:
+        self.files = [str(shop_db), str(returns_db)]
+        self.running: dict[str, ReturnsServer] = {}  # the last used is at the end
+
+    async def _run(self, customer_id: str, server: ReturnsServer) -> None:
+        # A client must be opened and closed by the same task, so each server gets its own.
+        try:
+            async with Client(StdioServerParameters(
+                    command=sys.executable,
+                    args=[str(HERE / "returns_server.py"), customer_id, *self.files])) as client:
+                server.ready.set_result((client, (await client.list_tools()).tools))
+                await server.close.wait()
+        except Exception as exc:
+            log.exception("returns server failed")
+            if not server.ready.done():
+                server.ready.set_exception(exc)
+        finally:
+            if self.running.get(customer_id) is server:
+                del self.running[customer_id]
+
+    @asynccontextmanager
+    async def use(self, customer_id: str):
+        server = self.running.pop(customer_id, None)
+        if server is None:
+            server = ReturnsServer(asyncio.get_running_loop().create_future())
+            server.task = asyncio.create_task(self._run(customer_id, server))
+        self.running[customer_id] = server
+        server.users += 1
+        try:
+            yield await asyncio.shield(server.ready)  # shield: others may be waiting for it too
+        finally:
+            server.users -= 1
+            idle = [c for c, s in self.running.items() if s.users == 0]
+            for old in idle[:max(0, len(self.running) - MAX_RETURNS_SERVERS)]:
+                self.running.pop(old).close.set()
+
+    async def close(self) -> None:
+        servers = list(self.running.values())
+        for server in servers:
+            server.close.set()
+        await asyncio.gather(*(s.task for s in servers), return_exceptions=True)
 
 
 class WebToolbox(Toolbox):
@@ -230,18 +347,19 @@ async def run_turn(app: Starlette, session: Session, question: str, events: asyn
             session.approval = None
 
     try:
-        mcp, mcp_tools = app.state.mcp[session.customer_id]
-        toolbox = WebToolbox(mcp, mcp_tools, session.customer_id, approve, emit=events.put_nowait)
         # Work on a copy: a turn that fails or is stopped can leave a tool call without
         # a result, and the model API rejects a history like that.
         messages = [*session.messages, {"role": "user", "content": question}]
-        with (
-            propagate_attributes(user_id=session.customer_id, session_id=session.id),
-            get_client().start_as_current_observation(as_type="span", name="support-question") as root,
-        ):
-            root.update(input=question)
-            result = await run_agent(messages, toolbox, app.state.call_model, log=log.debug)
-            root.update(output=result.answer, metadata={"status": result.status})
+        async with app.state.returns_servers.use(session.customer_id) as (mcp, mcp_tools):
+            toolbox = WebToolbox(mcp, mcp_tools, session.customer_id, approve, app.state.shop_db,
+                                 emit=events.put_nowait)
+            with (
+                propagate_attributes(user_id=session.customer_id, session_id=session.id),
+                get_client().start_as_current_observation(as_type="span", name="support-question") as root,
+            ):
+                root.update(input=question)
+                result = await run_agent(messages, toolbox, app.state.call_model, log=log.debug)
+                root.update(output=result.answer, metadata={"status": result.status})
         session.messages = messages
         try:
             save_chat(app, session)
@@ -304,17 +422,33 @@ async def sign_in(request: Request) -> Response:
         raise HTTPException(404, "Sign in with your login provider")
     email, password = str(body.get("email", "")).strip().lower(), str(body.get("password", ""))
     check_rate(app, f"sign-in {email}", MAX_SIGN_INS_PER_MINUTE, "attempts")
-    customer_id = app.state.emails.get(email)
-    expected = DEMO_PASSWORDS.get(customer_id, "")
-    # The same message for both mistakes, so nobody can find out who is a customer.
-    if not hmac.compare_digest(password.encode(), expected.encode()) or not expected:
+    customer_id = None
+    if len(password) <= MAX_PASSWORD_CHARS:
+        customer_id = await asyncio.to_thread(find_account, app, email, password)
+    if customer_id is None:
         raise HTTPException(403, "Wrong email or password")
-    token = secrets.token_urlsafe(32)
-    with closing(open_chats(app)) as db, db:
-        db.execute("DELETE FROM sign_ins WHERE expires <= ?", (time.time(),))
-        db.execute("INSERT INTO sign_ins VALUES (?, ?, ?)",
-                   (hash_token(token), customer_id, time.time() + SIGN_IN_SECONDS))
-    return with_cookie(request, token)
+    return with_cookie(request, start_sign_in(app, customer_id))
+
+
+async def sign_up(request: Request) -> Response:
+    """Create an account and sign in. The email is not verified: nothing is ever sent to it."""
+    body, app = await read_json(request), request.app
+    if app.state.login:
+        raise HTTPException(404, "Sign up with your login provider")
+    name, email, password = (body.get(key) for key in ("name", "email", "password"))
+    if not all(isinstance(value, str) for value in (name, email, password)):
+        raise HTTPException(400, "Enter your name, email and a password")
+    name, email = " ".join(name.split()), email.strip().lower()
+    if not 1 <= len(name) <= 80:
+        raise HTTPException(400, "Enter your name, up to 80 characters")
+    if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(400, "Enter a valid email address")
+    if not MIN_PASSWORD_CHARS <= len(password) <= MAX_PASSWORD_CHARS:
+        raise HTTPException(400, f"Choose a password with {MIN_PASSWORD_CHARS} to {MAX_PASSWORD_CHARS} characters")
+    check_rate(app, "sign-ups", MAX_SIGN_UPS_PER_MINUTE, "new accounts")
+    customer_id = await asyncio.to_thread(add_account, app, email, name, password)
+    app.state.customers[customer_id] = name
+    return with_cookie(request, start_sign_in(app, customer_id))
 
 
 async def keep_sign_in(request: Request) -> Response:
@@ -356,13 +490,14 @@ async def open_chat(request: Request) -> Response:
 async def account(request: Request) -> Response:
     """The orders and returns shown beside the chat. Does not involve the model."""
     customer_id = (await get_session(request)).customer_id
-    table = json.loads(await asyncio.to_thread(query_orders, ORDERS_SQL, customer_id))
+    table = json.loads(await asyncio.to_thread(query_orders, ORDERS_SQL, customer_id, request.app.state.shop_db))
     orders: dict[int, dict] = {}
     for values in table["rows"]:
         row = dict(zip(table["columns"], values))
         item = {k: row.pop(k) for k in ("line", "quantity", "unit_price", "name")}
         orders.setdefault(row["order_id"], {**row, "items": []})["items"].append(item)
-    returns = await request.app.state.mcp[customer_id][0].call_tool("list_returns", {})
+    async with request.app.state.returns_servers.use(customer_id) as (client, _):
+        returns = await client.call_tool("list_returns", {})
     if returns.is_error:
         raise HTTPException(502, "The returns system did not answer")
     return JSONResponse({"orders": list(orders.values()), "returns": returns.structured_content["result"]})
@@ -425,31 +560,32 @@ async def on_error(_: Request, exc: HTTPException) -> Response:
 # Start-up
 # ---------------------------------------------------------------------------
 def create_app(call_model: ModelFn, returns_db: Path = SHOP_DB.parent / "returns.db",
-               login: LoginFn | None = None) -> Starlette:
+               login: LoginFn | None = None, shop_db: Path = SHOP_DB) -> Starlette:
     @asynccontextmanager
     async def lifespan(app: Starlette):
-        if not SHOP_DB.exists():
-            build()
-        with closing(sqlite3.connect(SHOP_DB)) as db:
-            app.state.customers = dict(db.execute("SELECT customer_id, name FROM customers ORDER BY customer_id"))
-            app.state.emails = dict(db.execute("SELECT lower(email), customer_id FROM customers"))
-        app.state.call_model, app.state.sessions, app.state.mcp = call_model, {}, {}
+        if not shop_db.exists():
+            build(shop_db)
+        app.state.call_model, app.state.sessions, app.state.shop_db = call_model, {}, shop_db
         app.state.login, app.state.recent = login, defaultdict(deque)
         app.state.chats_db = returns_db.with_name("chats.db")
-        async with AsyncExitStack() as stack:
-            # One returns server per customer, because its customer id is fixed when it starts.
-            for customer_id in app.state.customers:
-                client = await stack.enter_async_context(Client(StdioServerParameters(
-                    command=sys.executable,
-                    args=[str(HERE / "returns_server.py"), customer_id, str(SHOP_DB), str(returns_db)])))
-                app.state.mcp[customer_id] = (client, (await client.list_tools()).tools)
+        with closing(open_chats(app)) as db:
+            # Put accounts back that setup_data.py removed. In the same order, so their order numbers stay the same.
+            for account in db.execute("SELECT customer_id, name, email FROM accounts ORDER BY rowid").fetchall():
+                add_customer(*account, shop_db)
+        with closing(sqlite3.connect(shop_db)) as db:
+            app.state.customers = dict(db.execute("SELECT customer_id, name FROM customers"))
+        app.state.returns_servers = ReturnsServers(shop_db, returns_db)
+        try:
             yield
+        finally:
+            await app.state.returns_servers.close()
 
     return Starlette(
         lifespan=lifespan,
         routes=[
             Route("/api/me", me),
             Route("/api/sign-in", sign_in, methods=["POST"]),
+            Route("/api/sign-up", sign_up, methods=["POST"]),
             Route("/api/keep-sign-in", keep_sign_in, methods=["POST"]),
             Route("/api/sign-out", sign_out, methods=["POST"]),
             Route("/api/sessions", chats, methods=["GET"]),
@@ -488,7 +624,7 @@ if __name__ == "__main__":
         sys.exit(str(exc))
     os.environ["SUPPORT_API"] = f"http://127.0.0.1:{port}"  # read by streamlit_app.py
     try:
-        # Only this computer, unless you say otherwise: anyone can read the demo passwords in the source code.
+        # Only this computer, unless you say otherwise: anyone who can open the page can create an account.
         address = os.environ.get("STREAMLIT_SERVER_ADDRESS", "127.0.0.1")
         with_page(create_app(groq_model(), login=login)).run(config={"server.port": port, "server.address": address})
     finally:

@@ -74,7 +74,10 @@ The sample data is frozen on 2026-12-26, and the agent treats that as today. Del
 
 The page is made with [Streamlit](https://streamlit.io) and uses the same agent as the command line. The sidebar holds the customer's chats, orders and returns. The chat lists each tool call as it happens (click one to see the query and its result), and asks you to confirm before a return is started.
 
-- Sign in as `asha@mail.example` with `asha-demo`, or as `tom@mail.example` with `tom-demo`. **Sign out** is at the top of the sidebar.
+- Open the **Create account** tab and enter a name, an email and a password. Next time, use **Sign in**. **Sign out** is at the top of the sidebar.
+- Every new customer gets their own copy of Asha's sample orders, with new order numbers, so there is something to ask about.
+- Asha and Tom are for the command line. They have no password, so they cannot sign in to the page.
+- Emails are not verified and a forgotten password cannot be reset.
 - **Chats** lists your earlier chats. Click one to go on with it, or click **New chat**.
 - **Stop** ends the current question. The agent does not remember a question that was stopped or failed.
 - Chats are saved in `data/chats.db`, so they are still there after a reload or a restart. See [Saved chats](agent_build_README.md#saved-chats).
@@ -82,7 +85,7 @@ The page is made with [Streamlit](https://streamlit.io) and uses the same agent 
 - The page follows the light or dark mode of your computer. Change its colours in `.streamlit/config.toml`.
 - Start it with `web_app.py`. `streamlit run` also works, but it signs you out on every reload and lets other computers on your network open the page.
 - To put it online, see [Deploy to Streamlit Community Cloud](agent_build_README.md#deploy-to-streamlit-community-cloud).
-- The passwords are for the demo only, so the server only accepts connections from your own computer. Connect a login provider before you host it anywhere, see [Login](agent_build_README.md#login).
+- Anyone who can open the page can create an account and use your Groq quota, so the server only accepts connections from your own computer. Connect a login provider before you host it for real customers, see [Login](agent_build_README.md#login).
 
 ## Sign in as a customer
 
@@ -101,8 +104,7 @@ To add a customer:
 
 1. In `setup_data.py`, add a row to `customers` in `ROWS`, and give them rows in `orders`, `order_items` and, if shipped, `shipments`.
 2. In `agent.py`, add the new id to `choices=["C-1", "C-2"]` near the end of the file.
-3. In `setup_data.py`, add a password to `DEMO_PASSWORDS`, for the web page.
-4. Run `.venv\Scripts\python setup_data.py` to rebuild the data.
+3. Run `.venv\Scripts\python setup_data.py` to rebuild the data.
 
 ## Current data
 

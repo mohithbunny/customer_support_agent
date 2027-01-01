@@ -212,6 +212,18 @@ def sign_out() -> None:
 # ---------------------------------------------------------------------------
 # Drawing
 # ---------------------------------------------------------------------------
+def enter(path: str, details: dict) -> None:
+    """Sign in or sign up, then draw the page again as this customer."""
+    try:
+        response = send("POST", path, details)
+    except ApiError as exc:
+        st.error(safe(str(exc)), icon=":material/error:")
+        return
+    state.token = response.cookies["sign_in"]
+    state.keep_sign_in = True
+    st.rerun()
+
+
 def draw_sign_in(password_login: bool) -> None:
     st.space("large")
     with st.container(horizontal_alignment="center"):
@@ -221,18 +233,23 @@ def draw_sign_in(password_login: bool) -> None:
                 st.info("Please sign in with your login provider, then reload this page.")
                 return
             st.caption("Sign in to ask about your orders, deliveries and returns.")
-            with st.form("sign_in"):
+            existing, new = st.tabs(["Sign in", "Create account"])
+            with existing, st.form("sign_in"):
                 email = st.text_input("Email", autocomplete="username")
                 password = st.text_input("Password", type="password", autocomplete="current-password")
                 if st.form_submit_button("Sign in", type="primary", width="stretch"):
-                    try:
-                        response = send("POST", "sign-in", {"email": email, "password": password})
-                    except ApiError as exc:
-                        st.error(str(exc), icon=":material/error:")
+                    enter("sign-in", {"email": email, "password": password})
+            with new, st.form("sign_up"):
+                name = st.text_input("Name", max_chars=80, autocomplete="name")
+                email = st.text_input("Email", autocomplete="username", key="new_email")
+                password = st.text_input("Password", type="password", autocomplete="new-password", key="new_password",
+                                         help="At least 8 characters. It cannot be reset, so keep it somewhere safe.")
+                repeated = st.text_input("Repeat password", type="password", autocomplete="new-password")
+                if st.form_submit_button("Create account", type="primary", width="stretch"):
+                    if password != repeated:
+                        st.error("The passwords are not the same", icon=":material/error:")
                     else:
-                        state.token = response.cookies["sign_in"]
-                        state.keep_sign_in = True
-                        st.rerun()
+                        enter("sign-up", {"name": name, "email": email, "password": password})
 
 
 def keep_sign_in() -> None:

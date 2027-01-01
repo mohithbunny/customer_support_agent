@@ -11,9 +11,8 @@ import uvicorn
 from streamlit.testing.v1 import AppTest
 
 from agent import HERE
-from setup_data import DEMO_PASSWORDS
 from test_agent import RETURN, calls, says
-from web_app import create_app
+from test_web import PASSWORDS, app_for
 
 
 @pytest.fixture
@@ -24,7 +23,7 @@ def page(tmp_path, monkeypatch):
     async def model(_messages, _tools):
         return script.pop(0)
 
-    server = uvicorn.Server(uvicorn.Config(create_app(model, tmp_path / "returns.db"), port=0, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app_for(tmp_path, model), port=0, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 30
@@ -40,7 +39,7 @@ def page(tmp_path, monkeypatch):
     thread.join(10)
 
 
-def sign_in(page, email="asha@mail.example", password=DEMO_PASSWORDS["C-1"]):
+def sign_in(page, email="asha@mail.example", password=PASSWORDS["C-1"]):
     page.text_input[0].input(email)
     page.text_input[1].input(password)
     button(page, "Sign in").click().run()
@@ -69,13 +68,27 @@ def run_until(page, ready):
 
 
 def test_sign_in_and_out(page):
-    assert labels(page) == ["Sign in"]
+    assert labels(page) == ["Sign in", "Create account"]
     sign_in(page, password="guess")
     assert "Wrong email or password" in text(page)
     sign_in(page)
     assert "Hello Asha" in text(page) and not page.exception
     button(page, "Sign out").click().run()
-    assert labels(page) == ["Sign in"] and "Asha" not in text(page)
+    assert labels(page) == ["Sign in", "Create account"] and "Asha" not in text(page)
+
+
+def test_create_an_account(page):
+    def fill(repeated):
+        for box, value in zip(page.text_input[2:], ("Mia Lang", "mia@mail.example", "mia-password", repeated)):
+            box.input(value)
+        button(page, "Create account").click().run()
+    fill("something else")
+    assert "The passwords are not the same" in text(page)
+    fill("mia-password")
+    assert "Hello Mia" in text(page) and not page.exception
+    button(page, "Sign out").click().run()
+    sign_in(page, "mia@mail.example", "mia-password")
+    assert "Hello Mia" in text(page)
 
 
 def test_question_history_and_new_chat(page):

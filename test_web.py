@@ -6,6 +6,7 @@ Run:  python -m pytest -q test_web.py
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from types import SimpleNamespace
 
 import jwt
@@ -14,9 +15,25 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
 
 import web_app
-from setup_data import DEMO_PASSWORDS
+from setup_data import build
 from test_agent import RETURN, calls, says
-from web_app import create_app, token_login
+from web_app import create_app, hash_password, token_login
+
+PASSWORDS = {"C-1": "asha-password", "C-2": "tom-password"}
+HASHES = {customer: hash_password(password) for customer, password in PASSWORDS.items()}
+NEW = {"name": "Mia Lang", "email": "mia@mail.example", "password": "mia-password"}
+
+
+def app_for(tmp_path, model, login=None):
+    """An app with its own files, in which the two sample customers have an account."""
+    shop = tmp_path / "shop.db"
+    app = create_app(model, tmp_path / "returns.db", login, shop if shop.exists() else build(shop))
+    app.state.chats_db = tmp_path / "chats.db"
+    with closing(web_app.open_chats(app)) as db, db:
+        db.executemany("INSERT OR IGNORE INTO accounts VALUES (?, ?, ?, ?)", [
+            ("C-1", "asha@mail.example", "Asha Verma", HASHES["C-1"]),
+            ("C-2", "tom@mail.example", "Tom Becker", HASHES["C-2"])])
+    return app
 
 
 @pytest.fixture
@@ -31,14 +48,14 @@ def web(tmp_path):
             raise reply
         return reply
 
-    with TestClient(create_app(model, tmp_path / "returns.db"), base_url="http://localhost") as client:
+    with TestClient(app_for(tmp_path, model), base_url="http://localhost") as client:
         client.script, client.seen = script, seen
         yield client
 
 
 def sign_in(web, customer="C-1"):
     email = {"C-1": "asha@mail.example", "C-2": "tom@mail.example"}[customer]
-    return web.post("/api/sign-in", json={"email": email, "password": DEMO_PASSWORDS[customer]})
+    return web.post("/api/sign-in", json={"email": email, "password": PASSWORDS[customer]})
 
 
 def start(web, customer="C-1"):
@@ -129,7 +146,7 @@ def client_for(tmp_path, seen, login=None):
     async def model(messages, _tools):
         seen.append(list(messages))
         return says("ok")
-    return TestClient(create_app(model, tmp_path / "returns.db", login), base_url="http://localhost")
+    return TestClient(app_for(tmp_path, model, login), base_url="http://localhost")
 
 
 def test_a_chat_survives_a_restart(tmp_path):
@@ -168,7 +185,8 @@ def test_login_decides_the_customer(tmp_path, monkeypatch):
         assert web.get("/api/me", headers=asha).json() == {
             "customer": {"id": "C-1", "name": "Asha Verma"}, "password_login": False}
         assert web.get("/api/me").json()["customer"] is None
-        assert sign_in(web).status_code == 404  # the demo passwords must not open a side door
+        assert sign_in(web).status_code == 404  # our own accounts must not open a side door
+        assert web.post("/api/sign-up", json=NEW).status_code == 404
         # The page asks for Tom, but the token says Asha.
         made = web.post("/api/sessions", json={"customer_id": "C-2"}, headers=asha).json()
         chat = f"/api/sessions/{made['session_id']}"
@@ -206,9 +224,9 @@ def test_wrong_passwords_are_refused_and_limited(web):
         response = web.post("/api/sign-in", json={"email": email, "password": password})
         return response.status_code, response.json().get("error")
     wrong = (403, "Wrong email or password")
-    assert attempt("nobody@mail.example", "") == attempt("asha@mail.example", DEMO_PASSWORDS["C-2"]) == wrong
+    assert attempt("nobody@mail.example", "") == attempt("asha@mail.example", PASSWORDS["C-2"]) == wrong
     assert [attempt("asha@mail.example", "guess")[0] for _ in range(5)] == [403] * 4 + [429]
-    assert attempt("asha@mail.example", DEMO_PASSWORDS["C-1"])[0] == 429
+    assert attempt("asha@mail.example", PASSWORDS["C-1"])[0] == 429
     assert sign_in(web, "C-2").status_code == 200
 
 
@@ -228,3 +246,82 @@ def test_chat_history_is_private_and_can_be_reopened(web):
     assert shown(turn["events"]) == shown(live)
     sign_in(web, "C-2")
     assert web.get("/api/sessions").json() == [] and web.get(first).status_code == 404
+
+
+# --- creating an account ----------------------------------------------------
+def sign_up(web, **changes):
+    return web.post("/api/sign-up", json=NEW | changes)
+
+
+def order_ids(web, chat):
+    return {o["order_id"] for o in web.get(f"{chat}/account").json()["orders"]}
+
+
+def test_a_new_customer_gets_their_own_orders(web, tmp_path):
+    asha = order_ids(web, start(web))
+    web.cookies.clear()
+    assert sign_up(web, email=" Mia@Mail.example ").status_code == 200
+    assert web.get("/api/me").json()["customer"]["name"] == "Mia Lang"
+    chat = "/api/sessions/" + web.post("/api/sessions", json={}).json()["session_id"]
+    mine = order_ids(web, chat)
+    assert len(mine) == len(asha) == 6 and not mine & asha
+    # The agent works on the new orders, and the return stays with this customer.
+    jacket = next(o["order_id"] for o in web.get(f"{chat}/account").json()["orders"] if len(o["items"]) == 2)
+    web.script += [calls(("query_orders", {"sql": "SELECT order_id FROM orders"}),
+                         ("start_return", RETURN | {"order_id": jacket})), says("ok")]
+    with ThreadPoolExecutor() as pool:
+        turn = pool.submit(ask, web, chat)
+        web.post(f"{chat}/approve", json={"approval_id": pending(web, chat), "allow": True})
+        rows = json.loads(next(e for e in turn.result(10) if e["type"] == "tool_end")["result"])["rows"]
+    assert {r[0] for r in rows} == mine
+    assert [r["order_id"] for r in returns(web, chat)] == [jacket]
+    web.post("/api/sign-out", json={})
+    assert web.post("/api/sign-in", json={"email": NEW["email"], "password": NEW["password"]}).status_code == 200
+    assert returns(web, start(web)) == []
+    assert NEW["password"].encode() not in (tmp_path / "chats.db").read_bytes()
+
+
+def test_bad_sign_ups_are_refused(web, monkeypatch):
+    bad = [{"name": "  "}, {"name": "x" * 81}, {"email": "mia"}, {"email": "a b@c.de"}, {"password": "short"},
+           {"password": "x" * 201}, {"password": None}, {"email": 1}]
+    assert [sign_up(web, **changes).status_code for changes in bad] == [400] * len(bad)
+    assert web.get("/api/me").json()["customer"] is None
+    monkeypatch.setattr(web_app, "MAX_SIGN_UPS_PER_MINUTE", 3)
+    assert [sign_up(web).status_code, sign_up(web, email="MIA@mail.example", password="other-password").status_code] == [200, 409]
+    assert web.post("/api/sign-in", json={"email": NEW["email"], "password": "other-password"}).status_code == 403
+    assert sign_up(web, email="asha@mail.example").status_code == 409
+    assert sign_up(web, email="b@mail.example").status_code == 429
+
+
+def test_an_existing_shop_customer_cannot_be_taken_over(web):
+    with closing(web_app.open_chats(web.app)) as db, db:
+        db.execute("DELETE FROM accounts")  # Asha is in the shop, but has never signed up
+    assert sign_up(web, email="asha@mail.example").status_code == 409
+
+
+def test_accounts_survive_resetting_the_shop(tmp_path):
+    with client_for(tmp_path, []) as web:
+        for email in ("a@mail.example", "b@mail.example"):
+            sign_up(web, email=email)
+        before = order_ids(web, "/api/sessions/" + web.post("/api/sessions", json={}).json()["session_id"])
+    build(tmp_path / "shop.db")
+    with client_for(tmp_path, []) as web:
+        assert web.post("/api/sign-in", json={"email": "b@mail.example", "password": NEW["password"]}).status_code == 200
+        assert order_ids(web, "/api/sessions/" + web.post("/api/sessions", json={}).json()["session_id"]) == before
+
+
+def test_idle_returns_servers_are_closed(web, monkeypatch):
+    monkeypatch.setattr(web_app, "MAX_RETURNS_SERVERS", 1)
+    servers = web.app.state.returns_servers
+    for customer in ("C-1", "C-2", "C-1"):
+        assert returns(web, start(web, customer)) == []
+        assert list(servers.running) == [customer]
+
+
+def test_a_returns_server_that_cannot_start_is_tried_again(web, monkeypatch):
+    chat = start(web)
+    with monkeypatch.context() as broken:
+        broken.setattr(web_app, "HERE", web_app.HERE / "nowhere")
+        [event] = ask(web, chat)
+        assert event["type"] == "error"
+    assert returns(web, chat) == []

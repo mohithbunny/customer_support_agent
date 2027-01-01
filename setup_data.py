@@ -12,10 +12,6 @@ SHOP_DB = Path(__file__).parent / "data" / "shop.db"
 # The sample data is frozen on this day, so return windows give the same answer whenever you run it.
 DEMO_TODAY = "2026-12-26"
 
-# For signing in to the web page. Kept out of the database, so the model's SQL cannot reach them.
-# Everyone can read them here, so they are only good enough for a demo on your own computer.
-DEMO_PASSWORDS = {"C-1": "asha-demo", "C-2": "tom-demo"}
-
 # The comments are shown to the model by local_tools.py.
 SCHEMA = """
 CREATE TABLE customers (customer_id TEXT PRIMARY KEY, name TEXT, email TEXT);
@@ -88,6 +84,26 @@ def build(path: Path = SHOP_DB) -> Path:
         for table, rows in ROWS.items():
             db.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * len(rows[0]))})", rows)
     return path
+
+
+def add_customer(customer_id: str, name: str, email: str, path: Path = SHOP_DB) -> None:
+    """Add someone who signed up, with their own copy of Asha's orders so there is something to ask about.
+
+    Does nothing if the customer is already there. A real shop would start them without orders.
+    """
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")  # nobody can take the same order numbers meanwhile
+        if db.execute("SELECT 1 FROM customers WHERE customer_id = ?", (customer_id,)).fetchone():
+            return
+        db.execute("INSERT INTO customers VALUES (?, ?, ?)", (customer_id, name, email))
+        first = db.execute("SELECT MAX(order_id) + 1 FROM orders").fetchone()[0]
+        samples = [row for row in ROWS["orders"] if row[1] == "C-1"]
+        new_id = {row[0]: first + i for i, row in enumerate(samples)}
+        db.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?)",
+                       [(new_id[row[0]], customer_id, *row[2:]) for row in samples])
+        for table in ("order_items", "shipments"):
+            rows = [(new_id[row[0]], *row[1:]) for row in ROWS[table] if row[0] in new_id]
+            db.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * len(rows[0]))})", rows)
 
 
 if __name__ == "__main__":

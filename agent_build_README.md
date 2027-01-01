@@ -162,7 +162,7 @@ The returns agent in this folder is the running example: *"Return one jacket fro
 
 ### Memory in this project
 
-- `messages` in [agent.py](agent.py#L114) is short-term memory. It grows without limit and is lost when the program exits.
+- `messages` in [agent.py](agent.py#L115) is short-term memory. It grows without limit and is lost when the program exits.
 - `search_policies` already loads just in time: it returns only the policy sections that match.
 - Claude's API can clear and compact on the server. This agent runs on Groq, so you would write those yourself or use LangGraph's `trim_messages`.
 - When you trim, keep each tool call together with its result.
@@ -1254,12 +1254,12 @@ Production hardening makes an agent that works on your laptop cheap, reliable an
 
 | Topic | Problem it solves | In this project |
 |---|---|---|
-| Prompt caching | You pay again and again for the same input | [A model that caches, and cached tokens are logged](agent.py#L171) |
+| Prompt caching | You pay again and again for the same input | [A model that caches, and cached tokens are logged](agent.py#L172) |
 | Batch APIs | You pay full price for work nobody is waiting for | Not yet |
-| Retries | The model fails for a moment | [The SDK retries up to 4 times](agent.py#L159) |
+| Retries | The model fails for a moment | [The SDK retries up to 4 times](agent.py#L160) |
 | Fallbacks | The model stays down | Not yet |
-| Rate limits | Too many requests in a short time | [10 questions per minute for each customer](web_app.py#L197) |
-| Deployment | The agent only runs on your computer | Prepared with [saved chats](web_app.py#L98) and [login](web_app.py#L301), not deployed yet |
+| Rate limits | Too many requests in a short time | [10 questions per minute for each customer](web_app.py#L253) |
+| Deployment | The agent only runs on your computer | Prepared with [saved chats](web_app.py#L105) and [login](web_app.py#L149), not deployed yet |
 
 The model in this project runs on Groq. Anthropic's docs explain the same ideas for Claude, but the settings and prices differ, so the examples say which one they are for.
 
@@ -1291,14 +1291,14 @@ print(response.usage.cache_read_input_tokens)  # 0 on the first call, more on th
 
 Caching on Groq needs no extra setting, only two things from us:
 
-1. **A model that supports it.** The default in [agent.py](agent.py#L160) is `openai/gpt-oss-120b`. In January 2027, Groq's docs list caching only for `openai/gpt-oss-20b`, `openai/gpt-oss-120b` and `openai/gpt-oss-safeguard-20b`.
+1. **A model that supports it.** The default in [agent.py](agent.py#L161) is `openai/gpt-oss-120b`. In January 2027, Groq's docs list caching only for `openai/gpt-oss-20b`, `openai/gpt-oss-120b` and `openai/gpt-oss-safeguard-20b`.
 2. **The same beginning every time.** The system prompt and the tool list do not change between questions, and new messages are only added at the end.
 
 ```python
 model = os.environ.get("AGENT_MODEL", "openai/gpt-oss-120b")
 ```
 
-To see if it works, [groq_model](agent.py#L171) reads how many tokens Groq reused and sends the number to Langfuse as `input_cached_tokens`:
+To see if it works, [groq_model](agent.py#L159) reads how many tokens Groq reused and sends the number to Langfuse as `input_cached_tokens`:
 
 ```python
 cached = usage.prompt_tokens_details.cached_tokens if usage.prompt_tokens_details else 0
@@ -1357,7 +1357,7 @@ Some errors go away by themselves. Others fail every time, and trying again only
 | 400, the request is wrong | No, fix the request |
 | 401, the API key is wrong | No, fix the key |
 
-The Groq SDK does this for model calls, and waits longer after each try. One setting in [agent.py](agent.py#L159) turns it up from the default of 2:
+The Groq SDK does this for model calls, and waits longer after each try. One setting in [agent.py](agent.py#L160) turns it up from the default of 2:
 
 ```python
 client = AsyncGroq(max_retries=4)
@@ -1394,7 +1394,7 @@ There are two kinds:
 
 ### Rate limits in this project
 
-[check_rate](web_app.py#L197) in `web_app.py` allows each customer 10 questions in any 60 seconds. It remembers the time of each question, forgets the ones older than a minute, and refuses when 10 are left. Starting a new chat does not reset the count.
+[check_rate](web_app.py#L253) in `web_app.py` allows each customer 10 questions in any 60 seconds. It remembers the time of each question, forgets the ones older than a minute, and refuses when 10 are left. Starting a new chat does not reset the count.
 
 **Example:** Asha sends 11 questions within a minute, and Tom sends one:
 
@@ -1405,7 +1405,7 @@ Asha, question 11   429 Too many questions. Please wait a minute.
 Tom, question 1     allowed
 ```
 
-Change `MAX_QUESTIONS_PER_MINUTE` in [web_app.py](web_app.py#L57) to allow more or fewer. The command line has no limit.
+Change `MAX_QUESTIONS_PER_MINUTE` in [web_app.py](web_app.py#L58) to allow more or fewer. The command line has no limit.
 
 ## Deployment
 
@@ -1413,7 +1413,7 @@ Deployment puts the agent on a server that customers can reach. Before that, two
 
 ### Saved chats
 
-Cloud platforms restart apps often. [save_chat](web_app.py#L98) writes each finished turn to `data/chats.db`, and [load_chat](web_app.py#L104) reads it back when the chat is no longer in memory.
+Cloud platforms restart apps often. [save_chat](web_app.py#L105) writes each finished turn to `data/chats.db`, and [load_chat](web_app.py#L111) reads it back when the chat is no longer in memory.
 
 **Example:** restart `web_app.py` while the page is open, then ask another question. The agent still remembers the chat:
 
@@ -1431,9 +1431,9 @@ The page is made with Streamlit, in [streamlit_app.py](streamlit_app.py). It lis
 
 | Part | What it does |
 |---|---|
-| [list_chats](web_app.py#L110) | Finds this customer's chats. The first question is the title |
-| [chat_turns](web_app.py#L118) | Turns the saved messages into questions, tool steps and answers |
-| [draw_sidebar](streamlit_app.py#L270) | Draws the list in the page |
+| [list_chats](web_app.py#L117) | Finds this customer's chats. The first question is the title |
+| [chat_turns](web_app.py#L125) | Turns the saved messages into questions, tool steps and answers |
+| [draw_sidebar](streamlit_app.py#L287) | Draws the list in the page |
 | [open_chat](streamlit_app.py#L179) | Opens a chat from the list |
 
 **Example:** Asha has asked two things in two chats. `GET /api/sessions` answers:
@@ -1451,35 +1451,41 @@ The page starts with a sign-in form. There are two ways to sign in, and the serv
 
 | Settings in `.env` | How customers sign in |
 |---|---|
-| None | Email and password, for trying it on your own computer |
+| None | Customers create an account with an email and a password |
 | `JWKS_URL`, `JWT_AUDIENCE` and `JWT_ISSUER` | A token from your login provider, for real use |
-| Only some of the three | `web_app.py` stops with a message, so a typing mistake cannot switch to the demo passwords |
+| Only some of the three | `web_app.py` stops with a message, so a typing mistake cannot switch to open sign-up |
 
 #### Email and password
 
-| Customer | Email | Password |
-|---|---|---|
-| Asha Verma | `asha@mail.example` | `asha-demo` |
-| Tom Becker | `tom@mail.example` | `tom-demo` |
+Customers create their own account on the page:
 
-1. [sign_in](web_app.py#L301) checks the password and gives the browser a random code in a cookie. It allows 5 tries per minute for each email address.
+1. [sign_up](web_app.py#L433) checks the name, the email and the password (at least 8 characters). Everyone together can create 10 accounts per minute.
+2. [add_account](web_app.py#L224) saves the account in `data/chats.db`. It stores a hash made with scrypt, never the password itself.
+3. [add_customer](setup_data.py#L89) adds the customer to the shop, with a copy of Asha's sample orders under new order numbers. Remove that part for a real shop.
+
+An email can be used once, and not at all if the shop already has a customer with it. Nobody checks who owns an email, so otherwise someone could sign up as Asha and see her orders.
+
+Signing in and out:
+
+1. [sign_in](web_app.py#L419) checks the password and gives the browser a random code in a cookie. It allows 5 tries per minute for each email address.
    Streamlit cannot set a cookie itself, so the page asks the browser to call `/api/keep-sign-in`, which does.
-2. [cookie_login](web_app.py#L172) looks the code up on every request. It works for 12 hours, also after a restart.
-3. [sign_out](web_app.py#L327) deletes the code on the server, so a copy of the cookie stops working too.
+2. [cookie_login](web_app.py#L179) looks the code up on every request. It works for 12 hours, also after a restart.
+3. [sign_out](web_app.py#L461) deletes the code on the server, so a copy of the cookie stops working too.
 
 **Example:** Asha signs in, signs out, and someone uses a copy of her old cookie:
 
 | Request | Result |
 |---|---|
+| Create an account with an email that is already used | 409, there is already an account with this email |
 | Sign in with a wrong password | 403, wrong email or password |
 | Sign in with the right password | The chat opens |
 | Open her chat with the copied cookie after she signed out | 401, please sign in |
 
-The passwords are in [setup_data.py](setup_data.py#L17), where everyone can read them. Never use them on a public server.
+Still missing for real customers: checking that an email belongs to the person, and resetting a forgotten password. A login provider does both.
 
 #### Login provider
 
-[token_login](web_app.py#L138) reads the customer from a token. The provider signs it, so nobody can change it without being noticed:
+[token_login](web_app.py#L145) reads the customer from a token. The provider signs it, so nobody can change it without being noticed:
 
 ```
 JWKS_URL=https://your-login-provider/keys
@@ -1487,7 +1493,7 @@ JWT_AUDIENCE=your-app-name
 JWT_ISSUER=https://your-login-provider/
 ```
 
-The token must arrive in the `Authorization: Bearer ...` header, use RS256, and contain a `customer_id`. The page does not send a token itself, so put a login proxy in front that adds the header. The demo passwords are then refused and the **Sign out** button is hidden, because signing out happens at the provider.
+The token must arrive in the `Authorization: Bearer ...` header, use RS256, and contain a `customer_id`. The page does not send a token itself, so put a login proxy in front that adds the header. Creating an account and signing in with a password are then refused, and the **Sign out** button is hidden, because signing out happens at the provider.
 
 ### Choose a platform
 
@@ -1544,26 +1550,26 @@ This is the easiest way to show the demo. It is free and deploys from GitHub. It
    ```
 
 6. Click **Deploy**.
-7. In **App settings > Sharing**, choose **Only specific people can view this app**. The demo passwords are in the source code, so a public app lets anyone use up your Groq quota.
+7. In **App settings > Sharing**, choose **Only specific people can view this app**. In a public app anyone can create an account and use up your Groq quota.
 
 Good to know:
 
 - Reloading the page signs you out, because the sign-in cookie only works with `web_app.py`.
-- Saved chats and returns can be lost when the app restarts.
+- Accounts, saved chats and returns can be lost when the app restarts. Customers then have to create their account again.
 - The app sleeps after 12 hours without visitors. Anyone with access can wake it up.
 - It is for demos. Real customers need a login provider and a database, see [Before you deploy](#before-you-deploy).
 
 ### Before you deploy
 
 - [x] Save chats, so a restart does not lose them
-- [x] Sign in and out, and accept tokens from a login provider
-- [ ] Connect a real login provider, so the demo passwords are switched off
+- [x] Create accounts, sign in and out, and accept tokens from a login provider
+- [ ] Connect a real login provider, so emails are verified and passwords can be reset
 - [x] Limit how many questions each customer can ask
 - [ ] On your own server or container, listen on `0.0.0.0` by setting `STREAMLIT_SERVER_ADDRESS=0.0.0.0`, and start `web_app.py` with `--port` and the port the platform gives in `PORT`
-- [ ] Add your web address to `ALLOWED_HOSTS` in [web_app.py](web_app.py#L60)
+- [ ] Add your web address to [ALLOWED_HOSTS](web_app.py#L64)
 - [ ] Move `data/*.db` to a real database such as Postgres, because files on most cloud platforms are lost at a restart
 - [ ] Keep one instance. Limits and waiting approvals are in memory, so a second instance would not know about them
-- [ ] Start the returns server only when needed. It now starts one process for every customer
+- [x] Start the returns server only when needed, and close idle ones when more than 10 are running
 - [ ] Store `GROQ_API_KEY` in the platform's secret store, not in a file
 - [ ] Add a fallback model
 
