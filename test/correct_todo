@@ -1,0 +1,13 @@
+need to make sure it not answer questions like write me a poem
+
+where-lost: the agent didn't compare the dates
+
+It said order 1031 "is expected to arrive on 2026-12-12". Today is 26 December in the test data, so that date passed 14 days ago and your policy treats the parcel as lost. The agent never looked up the policy or offered the replacement or refund. The prompt tells it to check dates for returns, but says nothing about deliveries.
+
+--> need to tell customer what are the option if order itme is lost ?
+
+where-on-time: the agent never fetched the location
+
+The date was right, but its SQL left out the last_scan column, so it couldn't mention the Leipzig hub.
+
+--> what is last scan ?

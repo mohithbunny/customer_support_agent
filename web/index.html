@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order support</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --side: #f1f4f6; --text: #18242c; --muted: #586871; --line: #d5dde2;
+    --accent: #14566e; --on-accent: #ffffff; --mine: #e0edf2; --warn: #9a4a00; --warn-bg: #fff5e8; --bad: #a92c2c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12191d; --side: #192227; --text: #e3eaee; --muted: #9aabb4; --line: #2f3c43;
+      --accent: #7cc4de; --on-accent: #0c1c23; --mine: #20353f; --warn: #f0b169; --warn-bg: #2b2317; --bad: #f09090;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 300px minmax(0, 1fr);
+         background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, "Segoe UI", sans-serif; }
+  button, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .55; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 14px; margin: 24px 0 4px; }
+
+  aside { background: var(--side); border-right: 1px solid var(--line); padding: 18px; overflow-y: auto; }
+  .account { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 14px; }
+  .chat-link { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px;
+               padding: 7px 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .chat-link:hover:enabled, .chat-link[aria-current] { background: var(--mine); }
+  #chats { max-height: 30vh; overflow-y: auto; }
+
+  #signin { position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; background: var(--side); }
+  #signin form { width: min(360px, calc(100vw - 32px)); padding: 28px; background: var(--bg);
+                 border: 1px solid var(--line); border-radius: 10px; }
+  #signin label { display: block; margin: 16px 0 4px; }
+  #signin input { width: 100%; padding: 9px 12px; font: inherit; color: inherit; background: var(--bg);
+                  border: 1px solid var(--line); border-radius: 8px; }
+  #signin button { width: 100%; margin-top: 20px; }
+  .order { display: block; width: 100%; text-align: left; background: none; border: 0;
+           border-bottom: 1px solid var(--line); padding: 10px 6px; }
+  .order:hover:enabled { background: var(--mine); }
+  .row { display: flex; justify-content: space-between; gap: 8px; }
+  .row b { font-variant-numeric: tabular-nums; }
+  .small { font-size: 13px; color: var(--muted); }
+  .late { color: var(--warn); }
+
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+           padding: 12px 24px; border-bottom: 1px solid var(--line); }
+  .plain { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; }
+  .plain:hover:enabled { border-color: var(--accent); }
+  .primary { background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent);
+             border-radius: 6px; padding: 6px 16px; font-weight: 600; }
+  #chat { flex: 1; overflow-y: auto; padding: 24px; }
+  #chat > * { max-width: 720px; margin: 0 auto 18px; }
+  .mine { display: flex; justify-content: flex-end; }
+  .mine div { background: var(--mine); padding: 9px 14px; border-radius: 12px; max-width: 85%;
+              white-space: pre-wrap; overflow-wrap: anywhere; }
+  #welcome { padding-top: 6vh; }
+  #welcome p { font-size: 20px; margin: 0 0 14px; }
+  #welcome button { display: block; margin-bottom: 8px; text-align: left; }
+
+  .answer { overflow-wrap: anywhere; }
+  .answer p, .answer ul, .answer ol { margin: 0 0 10px; }
+  .answer ul, .answer ol { padding-left: 22px; }
+  .answer .scroll { overflow-x: auto; margin-bottom: 10px; }
+  table { border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  code { font: 13px/1.5 Consolas, ui-monospace, monospace; }
+  .source { font-size: 13px; color: var(--accent); }
+  .error { color: var(--bad); }
+
+  .steps { margin-bottom: 10px; }
+  .steps details { font-size: 13px; color: var(--muted); }
+  .steps summary { cursor: pointer; padding: 2px 0; width: fit-content; }
+  .steps pre { margin: 4px 0 10px; padding: 10px; background: var(--side); border-radius: 6px; max-height: 220px;
+               overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 Consolas, ui-monospace, monospace; }
+  .confirm { background: var(--warn-bg); border: 1px solid var(--warn); border-radius: 8px; padding: 14px 16px; margin: 0 0 12px; }
+  .confirm dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 16px; margin: 8px 0 14px; }
+  .confirm dt { color: var(--muted); }
+  .confirm dd { margin: 0; overflow-wrap: anywhere; }
+  .confirm .buttons { display: flex; gap: 8px; }
+
+  #form { padding: 12px 24px 20px; }
+  #form > div { max-width: 720px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
+  textarea { flex: 1; min-width: 0; resize: none; max-height: 160px; padding: 9px 12px; background: var(--bg);
+             border: 1px solid var(--line); border-radius: 8px; }
+  #form button, #signin button { min-height: 43px; }
+
+  @media (max-width: 760px) {
+    body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 34dvh; padding: 12px 16px; }
+    .account { margin-top: 8px; }
+    #chats { max-height: 14vh; }
+    h2 { margin-top: 14px; }
+    header, #form { padding-left: 16px; padding-right: 16px; }
+    #chat { padding: 16px; }
+    textarea { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<section id="signin" hidden>
+  <form id="signin-form">
+    <h1>Order support</h1>
+    <div id="signin-fields">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button class="primary">Sign in</button>
+    </div>
+    <p class="error" id="signin-error" role="alert"></p>
+  </form>
+</section>
+<aside>
+  <h1>Order support</h1>
+  <div class="account">
+    <span id="customer"></span>
+    <button class="plain" id="signout" type="button">Sign out</button>
+  </div>
+  <h2>Chats</h2>
+  <nav id="chats" aria-label="Your chats"></nav>
+  <h2>Orders</h2>
+  <div id="orders"></div>
+  <h2>Returns</h2>
+  <div id="returns"></div>
+</aside>
+<main>
+  <header>
+    <span class="small" id="today"></span>
+    <button class="plain" id="new" type="button">New chat</button>
+  </header>
+  <div id="chat" role="log" aria-live="polite"></div>
+  <form id="form"><div>
+    <textarea id="question" rows="1" maxlength="2000" aria-label="Your question" placeholder="Ask about an order, a delivery or a return"></textarea>
+    <button class="primary" id="send">Send</button>
+    <button class="plain" id="stop" type="button" hidden>Stop</button>
+  </div></form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const chat = $("chat"), question = $("question");
+let session = null, orders = [], today = "", busy = false;
+
+// Everything from the server goes in as text, never as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function api(path, body) {
+  const response = await fetch("/api/" + path, body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+  });
+  if (response.status === 401) showSignIn();
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw new Error(detail.error || `The server answered ${response.status}`);
+  }
+  return response;
+}
+const getJson = async (path, body) => (await api(path, body)).json();
+const message = err => err instanceof TypeError ? "The server is not reachable. Is web_app.py still running?" : err.message;
+
+const day = iso => new Date(iso + "T00:00").toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"});
+const words = code => code.charAt(0) + code.slice(1).toLowerCase().replaceAll("_", " ");
+const scrollDown = () => { chat.scrollTop = chat.scrollHeight; };
+
+// --- the small part of Markdown that the model uses -------------------------
+function inline(text) {
+  return text.split(/(\*\*.+?\*\*|`[^`]+`|\[[\w-]+\.md#[^\]]+\])/g).filter(Boolean).map(part => {
+    if (part.startsWith("**") && part.length > 4) return el("strong", {}, ...inline(part.slice(2, -2)));
+    if (part.startsWith("`") && part.length > 2) return el("code", {textContent: part.slice(1, -1)});
+    if (/^\[[\w-]+\.md#/.test(part)) return el("span", {className: "source", textContent: part});
+    return document.createTextNode(part);
+  });
+}
+function markdown(text) {
+  const out = document.createDocumentFragment(), lines = text.split("\n");
+  const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+  let list = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim(), item = line.match(/^([-*•]|\d+[.)])\s+(.*)/);
+    if (item) {
+      const tag = /\d/.test(item[1]) ? "ol" : "ul";
+      if (list?.localName !== tag) {
+        out.append(list = el(tag));
+        if (tag === "ol") list.start = parseInt(item[1]);
+      }
+      list.append(el("li", {}, ...inline(item[2])));
+      continue;
+    }
+    if (!line) continue;  // a blank line between items does not end a list
+    list = null;
+    if (line.startsWith("|") && /^\|[\s:|-]+$/.test((lines[i + 1] || "").trim())) {
+      const table = el("table", {}, el("tr", {}, ...cells(line).map(c => el("th", {}, ...inline(c)))));
+      for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++)
+        table.append(el("tr", {}, ...cells(lines[i]).map(c => el("td", {}, ...inline(c)))));
+      i--;
+      out.append(el("div", {className: "scroll"}, table));
+      continue;
+    }
+    const heading = line.match(/^#{1,6}\s+(.*)/);
+    out.append(heading ? el("p", {}, el("strong", {}, ...inline(heading[1]))) : el("p", {}, ...inline(line)));
+  }
+  return out;
+}
+
+// --- signing in and out -----------------------------------------------------
+function rememberChat(id) {  // in the address, so reloading the page opens the same chat
+  history.replaceState(null, "", id ? "#" + id : location.pathname);
+}
+function clearPage() {
+  session = null;
+  orders = [];
+  for (const id of ["orders", "returns", "chats", "chat"]) $(id).replaceChildren();
+}
+function showSignIn(passwordLogin = true) {
+  clearPage();
+  $("customer").textContent = "";
+  $("signin").hidden = false;
+  $("signin-fields").hidden = !passwordLogin;
+  $("signin-error").textContent = passwordLogin ? "" : "Please sign in with your login provider, then reload this page.";
+  $("email").focus();
+}
+async function start() {
+  const {customer, password_login} = await getJson("me");
+  if (!customer) return showSignIn(password_login);
+  $("signin").hidden = true;
+  $("customer").textContent = customer.name;
+  $("signout").hidden = !password_login;  // a login provider has its own sign-out
+  const last = location.hash.slice(1);
+  if (!last || !await openChat(last)) await newChat();
+}
+$("signin-form").onsubmit = async event => {
+  event.preventDefault();
+  $("signin-error").textContent = "";
+  try {
+    await api("sign-in", {email: $("email").value, password: $("password").value});
+    $("password").value = "";
+    await start();
+  } catch (err) {
+    $("signin-error").textContent = message(err);
+  }
+};
+$("signout").onclick = async () => {
+  try {
+    await api("sign-out", {});
+    rememberChat(null);  // the next person should not start in this chat
+    showSignIn();
+  } catch (err) {
+    chat.append(el("p", {className: "error", textContent: message(err)}));
+  }
+};
+
+// --- sidebar ----------------------------------------------------------------
+function itemName(orderId, line) {
+  const item = orders.find(o => o.order_id === orderId)?.items.find(i => i.line === line);
+  return item ? item.name : `line ${line}`;
+}
+function delivery(order) {
+  if (order.status === "DELIVERED") return ["Delivered " + day(order.delivered_date), ""];
+  if (order.status === "SHIPPED") return order.estimated_date < today
+    ? ["Late, expected " + day(order.estimated_date), "late"] : ["Expected " + day(order.estimated_date), ""];
+  return ["Not shipped yet", ""];
+}
+async function loadChats() {
+  const id = session;
+  try {
+    const saved = await getJson("sessions");
+    if (id !== session) return;
+    $("chats").replaceChildren(...(saved.length ? saved.map(c => {
+      const link = el("button", {className: "chat-link", type: "button", textContent: c.title, title: c.title, disabled: busy});
+      if (c.id === session) link.setAttribute("aria-current", "true");
+      link.onclick = () => openChat(c.id);
+      return link;
+    }) : [el("p", {className: "small", textContent: "No chats yet."})]));
+  } catch (err) {
+    if (id === session) $("chats").replaceChildren(el("p", {className: "small error", textContent: message(err)}));
+  }
+}
+async function loadAccount() {
+  const id = session;
+  try {
+    const data = await getJson(`sessions/${id}/account`);
+    if (id !== session) return;  // the customer changed while this was loading
+    orders = data.orders;
+    $("orders").replaceChildren(...orders.map(order => {
+      const [text, late] = delivery(order);
+      const total = order.items.reduce((sum, i) => sum + i.quantity * i.unit_price, 0);
+      const button = el("button", {className: "order", type: "button", title: "Ask about this order"},
+        el("div", {className: "row"}, el("b", {textContent: order.order_id}), el("span", {textContent: `${total.toFixed(2)} EUR`})),
+        ...order.items.map(i => el("div", {textContent: `${i.quantity} × ${i.name}`})),
+        el("div", {className: "small " + late, textContent: text}));
+      button.onclick = () => { question.value = `About order ${order.order_id}: `; grow(); question.focus(); };
+      return button;
+    }));
+    $("returns").replaceChildren(...(data.returns.length ? data.returns.map(r => el("div", {className: "order"},
+      el("div", {textContent: `${r.quantity} × ${itemName(r.order_id, r.line)}`}),
+      el("div", {className: "small", textContent: `Order ${r.order_id}, ${words(r.status).toLowerCase()}`})))
+      : [el("p", {className: "small", textContent: "No returns yet."})]));
+  } catch (err) {
+    if (id === session) $("returns").replaceChildren(el("p", {className: "small error", textContent: message(err)}));
+  }
+}
+
+// --- chat -------------------------------------------------------------------
+const TOOLS = {
+  query_orders: ["Looking up your orders", "Looked up your orders"],
+  search_policies: ["Reading the shop policies", "Read the shop policies"],
+  list_returns: ["Checking your returns", "Checked your returns"],
+  start_return: ["Starting the return", "Started the return"],
+};
+function pretty(text) {
+  try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
+}
+function describeArgs(raw) {
+  try { const args = JSON.parse(raw); return args.sql || args.query || pretty(raw); } catch { return raw; }
+}
+
+function confirmCard(event, id) {
+  const a = event.args, isReturn = event.name === "start_return";
+  const rows = isReturn
+    ? [["Item", itemName(a.order_id, a.line)], ["Order", a.order_id], ["Quantity", a.quantity],
+       ["Reason", words(String(a.reason))], ["Comment", a.comment]]
+    : Object.entries(a).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]);
+  const yes = el("button", {className: "primary", type: "button", textContent: isReturn ? "Start return" : "Allow"});
+  const no = el("button", {className: "plain", type: "button", textContent: isReturn ? "Don't return" : "Don't allow"});
+  const note = el("div", {className: "small error"});
+  const buttons = el("div", {className: "buttons"}, yes, no);
+  const card = el("div", {className: "confirm"},
+    el("strong", {textContent: isReturn ? "Start this return?" : `Allow ${event.name}?`}),
+    el("dl", {}, ...rows.filter(([, v]) => v !== undefined && v !== "").flatMap(([k, v]) => [el("dt", {textContent: k}), el("dd", {textContent: v})])),
+    buttons, note);
+  const answer = async allow => {
+    yes.disabled = no.disabled = true;
+    try {
+      await api(`sessions/${id}/approve`, {approval_id: event.id, allow});
+      card.remove();
+    } catch (err) {
+      yes.disabled = no.disabled = false;
+      note.textContent = message(err);
+    }
+  };
+  yes.onclick = () => answer(true);
+  no.onclick = () => answer(false);
+  return card;
+}
+
+function setBusy(value) {
+  busy = value;
+  $("send").hidden = value;
+  $("stop").hidden = !value;
+  $("stop").disabled = false;
+  $("signout").disabled = $("new").disabled = value;
+  document.querySelectorAll(".chat-link").forEach(link => { link.disabled = value; });
+}
+
+// Draws one question, and its answer as the events come in. Used for new questions and for saved chats.
+function addTurn(text, id) {
+  const steps = el("div", {className: "steps"}), answer = el("div", {className: "answer"});
+  const status = el("div", {className: "small", textContent: "Thinking…"});
+  chat.append(el("div", {className: "mine"}, el("div", {textContent: text})), el("div", {}, steps, answer, status));
+  scrollDown();
+  const running = {};
+  const turn = {answer, status, finished: false};
+
+  const fail = turn.fail = text => { turn.finished = true; answer.append(el("p", {className: "error", textContent: text})); };
+  turn.handle = event => {
+    if (event.type === "tool_start") {
+      const [doing, done] = TOOLS[event.name] || [`Running ${event.name}`, `Ran ${event.name}`];
+      const summary = el("summary", {textContent: doing + "…"});
+      const body = el("pre", {textContent: describeArgs(event.args)});
+      steps.append(el("details", {}, summary, body));
+      running[event.id] = {summary, body, doing, done};
+      status.hidden = true;
+    } else if (event.type === "tool_end") {
+      const {summary, body, doing, done} = running[event.id];
+      const declined = event.is_error && event.result.includes("The customer declined");
+      summary.textContent = declined ? "You declined this action" : event.is_error ? `${doing}: did not work` : done;
+      body.textContent += "\n\n" + pretty(event.result);
+      status.hidden = false;
+    } else if (event.type === "approval") {
+      answer.append(confirmCard(event, id));
+    } else if (event.type === "answer") {
+      turn.finished = true;
+      answer.append(markdown(event.text || "The agent gave no answer. Try asking again."));
+      if (event.status === "truncated") answer.append(el("p", {className: "small", textContent: "This answer was cut off."}));
+    } else if (event.type === "error") fail(event.text);
+    scrollDown();
+  };
+  return turn;
+}
+
+async function ask(text) {
+  if (busy || !session) return;
+  const id = session;
+  setBusy(true);
+  $("welcome")?.remove();
+  const turn = addTurn(text, id);
+
+  try {
+    const reader = (await api(`sessions/${id}/ask`, {question: text})).body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let buffer = "";;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\n");
+      buffer = lines.pop();
+      lines.filter(Boolean).forEach(line => turn.handle(JSON.parse(line)));
+    }
+    if (!turn.finished) turn.answer.append(el("p", {className: "small", textContent: "Stopped. The agent will not remember this question."}));
+  } catch (err) {
+    turn.fail(message(err));
+  }
+  turn.status.remove();
+  turn.answer.querySelectorAll(".confirm").forEach(card => card.remove());
+  setBusy(false);
+  scrollDown();
+  question.focus();
+  loadAccount();
+  loadChats();
+}
+
+function showChat(data) {
+  clearPage();
+  session = data.session_id;
+  today = data.today;
+  rememberChat(session);
+  $("today").textContent = `Sample shop, set on ${day(today)}`;
+  loadAccount();
+  loadChats();
+}
+async function openChat(id) {
+  let data;
+  try {
+    data = await getJson(`sessions/${encodeURIComponent(id)}`);
+  } catch { return false; }
+  if (!data.turns.length) return false;
+  showChat(data);
+  for (const {question: text, events} of data.turns) {
+    const turn = addTurn(text, id);
+    events.forEach(turn.handle);
+    turn.status.remove();
+  }
+  question.focus();
+  return true;
+}
+async function newChat() {
+  try {
+    showChat(await getJson("sessions", {}));
+  } catch (err) {
+    chat.append(el("p", {className: "error", textContent: message(err)}));
+    return;
+  }
+  const ideas = ["Show me all my orders", "Where is my latest order?", "When do I get my money after a return?"];
+  chat.append(el("div", {id: "welcome"},
+    el("p", {textContent: "What do you need help with?"}),
+    ...ideas.map(text => el("button", {className: "plain", type: "button", textContent: text, onclick: () => ask(text)}))));
+  question.focus();
+}
+
+function grow() {
+  question.style.height = "auto";
+  question.style.height = question.scrollHeight + 2 + "px";
+}
+question.oninput = grow;
+question.onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("form").requestSubmit(); }
+};
+$("form").onsubmit = event => {
+  event.preventDefault();
+  const text = question.value.trim();
+  if (!text || busy || !session) return;
+  question.value = "";
+  grow();
+  ask(text);
+};
+$("stop").onclick = () => {
+  $("stop").disabled = true;
+  api(`sessions/${session}/stop`, {}).catch(() => { $("stop").disabled = false; });
+};
+$("new").onclick = newChat;
+
+start().catch(err => chat.append(el("p", {className: "error", textContent: message(err)})));
+</script>
+</body>
+</html>
